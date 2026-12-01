@@ -28,3 +28,10 @@ export function isValidPrintNumber(nr: string): boolean {
 export function normalizePrintNumber(nr: string): string {
     return nr.trim();
 }
+
+/** Data YYYY-MM-DD, ktora istnieje w kalendarzu (2026-02-30 odrzucona). */
+export function isValidIsoDate(s: string): boolean {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+    const d = new Date(`${s}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}

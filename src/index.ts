@@ -6,7 +6,7 @@
 // Dokumentacja: https://api.sejm.gov.pl/
 //
 // Tooly:
-//   - search_prints  - druki po fragmencie tytulu (filtrowanie lokalne)
+//   - search_prints  - druki po slowach z tytulu / dacie, najnowsze najpierw (filtrowanie lokalne)
 //   - get_print      - szczegoly konkretnego druku
 //   - get_process    - historia procesu legislacyjnego (etapy, RCL, ELI wyniku)
 //
@@ -23,7 +23,8 @@ import {
     CallToolRequestSchema,
     ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { isValidTerm, isValidPrintNumber, normalizePrintNumber, CURRENT_TERM } from "./validate.js";
+import { isValidTerm, isValidPrintNumber, normalizePrintNumber, isValidIsoDate, CURRENT_TERM } from "./validate.js";
+import { searchPrints, PRINT_SORTS, type PrintSort } from "./search.js";
 import { fetchPrintsList, fetchPrint, fetchProcess, NotFoundError, UpstreamError } from "./api.js";
 import {
     buildPrintCitation,
@@ -49,21 +50,40 @@ const TOOLS = [
         name: "search_prints",
         annotations: READ_ONLY_ANNOTATIONS,
         description:
-            "Szuka druków sejmowych po fragmencie tytułu (case-insensitive, polskie znaki). " +
-            "API Sejmu nie filtruje po swojej stronie - ten tool ściąga pełną listę druków " +
-            "danej kadencji (ok. 1.7MB, kilka tysięcy pozycji) i filtruje lokalnie, więc " +
+            "Szuka druków sejmowych danej kadencji - domyślnie NAJNOWSZE najpierw (data dokumentu " +
+            "malejąco). `title` = słowa z tytułu: każde musi wystąpić, kolejność dowolna, wielkość " +
+            "liter i polskie znaki bez znaczenia ('podatku towarow' znajdzie 'o podatku od towarów'). " +
+            "Bez `title` zwraca po prostu najnowsze druki (np. z `date_from`). Stronicowanie: `offset`. " +
+            "API Sejmu nie filtruje ani nie stronicuje listy po swojej stronie - tool ściąga pełną " +
+            "listę druków kadencji (ok. 2 MB, kilka tysięcy pozycji) i filtruje lokalnie, więc " +
             "pierwsze wywołanie w sesji jest wolniejsze niż kolejne (cache 10 min). " +
-            "Bledy: `missing_arg`, `invalid_term`, `upstream_error`.",
+            "Bledy: `invalid_term`, `invalid_args`, `upstream_error`.",
         inputSchema: {
             type: "object",
             properties: {
                 title: {
                     type: "string",
-                    description: "Fragment tytułu druku do wyszukania.",
+                    description:
+                        "Słowa z tytułu druku (wszystkie muszą wystąpić; fragment słowa wystarczy). Opcjonalne.",
                 },
                 term: {
                     type: "number",
                     description: `Kadencja Sejmu. Domyślnie ${CURRENT_TERM} (aktualna, od 13.11.2023).`,
+                },
+                sort: {
+                    type: "string",
+                    description:
+                        "Kolejność: 'newest' (domyślnie - data dokumentu malejąco), 'oldest', " +
+                        "'number_desc', 'number_asc' (numer druku).",
+                    enum: [...PRINT_SORTS],
+                },
+                date_from: {
+                    type: "string",
+                    description: "Tylko druki z datą dokumentu OD (YYYY-MM-DD, włącznie).",
+                },
+                date_to: {
+                    type: "string",
+                    description: "Tylko druki z datą dokumentu DO (YYYY-MM-DD, włącznie).",
                 },
                 limit: {
                     type: "number",
@@ -71,8 +91,13 @@ const TOOLS = [
                     minimum: 1,
                     maximum: 50,
                 },
+                offset: {
+                    type: "number",
+                    description: "Ile wyników pominąć (stronicowanie, od 0). Domyślnie 0.",
+                    minimum: 0,
+                },
             },
-            required: ["title"],
+            required: [],
         },
     },
     {
@@ -131,7 +156,7 @@ const INSTRUCTIONS = `Ten serwer MCP udostepnia polski proces legislacyjny (druk
 
 ## Kolejnosc wywolan
 
-1. \`search_prints\` - masz tylko fragment tematu/tytulu, szukasz numeru druku.
+1. \`search_prints\` - masz tylko temat/slowa z tytulu albo szukasz NAJNOWSZYCH drukow; wyniki domyslnie od najnowszego (data dokumentu), slowa w dowolnej kolejnosci, bez wymogu polskich znakow. Dalsze strony: \`offset\` (pole \`next_offset\`). Zawezanie: \`date_from\` / \`date_to\`. Bez \`title\` dostajesz po prostu najnowsze druki kadencji.
 2. \`get_print\` - masz juz numer druku, chcesz metadane (tytul, daty, PDF).
 3. \`get_process\` - masz numer druku, chcesz wiedziec co sie z nim stalo: etapy, glosowania, czy przeszedl, jaki akt z tego wyszedl (ELI).
 
@@ -141,9 +166,9 @@ const INSTRUCTIONS = `Ten serwer MCP udostepnia polski proces legislacyjny (druk
 
 ## Twarde ograniczenia
 
-- Nie kazdy druk ma wlasny proces - 404 na \`get_process\` dla istniejacego druku jest NORMALNE (np. pisma dodatkowe, niektore raporty). To nie jest blad tego serwera.
+- Nie kazdy druk ma wlasny proces - dla druku dodatkowego / sprawozdania (np. "3249-A") \`get_process\` sam przechodzi do procesu wskazanego w polu processPrint druku i mowi o tym w odpowiedzi. 404 (\`not_found\`) zostaje tylko, gdy druk nie nalezy do zadnego procesu (np. niektore raporty, informacje) - to nie jest blad tego serwera.
 - \`passed: false\` NIE zawsze znaczy "odrzucony przez Sejm" - dla dokumentow typu "informacja rzadowa" czy "lista kandydatow" to pole moze byc false, bo takie dokumenty nie "przechodza" w sensie ustawodawczym. Sprawdz \`documentType\` zanim zinterpretujesz \`passed\`.
-- \`search_prints\` sciaga PELNA liste drukow danej kadencji (kilka tysiecy pozycji, ~1.7MB) i filtruje LOKALNIE - pierwsze wywolanie w sesji jest wolniejsze. Wynik cache'owany 10 minut per kadencja.
+- \`search_prints\` sciaga PELNA liste drukow danej kadencji (kilka tysiecy pozycji, ~2MB) i filtruje, sortuje i stronicuje LOKALNIE (API Sejmu ignoruje dla tej listy limit/offset/title) - pierwsze wywolanie w sesji jest wolniejsze. Wynik cache'owany 10 minut per kadencja.
 - Numer druku moze miec sufiks (np. "23-A" dla pisma dodatkowego do druku 23) - to NIE jest ten sam dokument co "23".
 - Kadencja domyslna to ${CURRENT_TERM} (aktualna od 13.11.2023) - zmieni sie po kolejnych wyborach, sprawdz czy to nadal aktualne zamiast przyjmowac to na wiare z pamieci.
 
@@ -151,10 +176,11 @@ const INSTRUCTIONS = `Ten serwer MCP udostepnia polski proces legislacyjny (druk
 
 Tool zwraca \`isError: true\` + tekst z prefixem \`[code]\`. Kody:
 - \`missing_arg\` - brakujacy wymagany parametr.
+- \`invalid_args\` - parametr ma zly typ albo format (np. date_from inne niz YYYY-MM-DD, nieznane \`sort\`). Popraw i powtorz.
 - \`invalid_term\` - kadencja nie jest dodatnia liczba calkowita w sensownym zakresie.
 - \`invalid_print_number\` - zly format numeru druku (oczekiwane: cyfry, opcjonalnie '-' + 1-4 znaki).
 - \`not_found\` - HTTP 404 z API Sejmu. Dla \`get_process\` to MOZE oznaczac po prostu "ten druk nie ma procesu", nie awarie.
-- \`upstream_error\` - inny blad komunikacji (timeout, 5xx). Retry raz przed surface do uzytkownika.
+- \`upstream_error\` - inny blad komunikacji (timeout, 5xx, zapora "Request Rejected", nie-JSON). Konektor juz raz ponowil 502/503/504. Retry raz przed surface do uzytkownika.
 
 ## Styl odpowiedzi
 
@@ -168,6 +194,7 @@ Tool zwraca \`isError: true\` + tekst z prefixem \`[code]\`. Kody:
 
 type ErrorCode =
     | "missing_arg"
+    | "invalid_args"
     | "invalid_term"
     | "invalid_print_number"
     | "not_found"
@@ -194,25 +221,85 @@ function resolveTerm(args: Record<string, unknown>): { term: number } | { error:
 // ---------------------------------------------------------------------------
 
 async function handleSearchPrints(args: Record<string, unknown>) {
-    if (typeof args.title !== "string" || !args.title.trim()) {
-        return errorResult("parametr 'title' jest wymagany (niepusty fragment tytułu).", "missing_arg");
+    if (args.title !== undefined && args.title !== null && typeof args.title !== "string") {
+        return errorResult("parametr 'title' ma byc tekstem.", "invalid_args");
     }
+    const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : undefined;
     const termResult = resolveTerm(args);
     if ("error" in termResult) return termResult.error;
     const { term } = termResult;
+    for (const k of ["limit", "offset"] as const) {
+        if (args[k] !== undefined && args[k] !== null && (typeof args[k] !== "number" || !Number.isFinite(args[k]))) {
+            return errorResult(`parametr '${k}' ma byc liczba.`, "invalid_args");
+        }
+    }
     const limit = typeof args.limit === "number" ? Math.min(50, Math.max(1, Math.floor(args.limit))) : 10;
+    const offset = typeof args.offset === "number" ? Math.max(0, Math.floor(args.offset)) : 0;
+    let sort: PrintSort = "newest";
+    if (args.sort !== undefined && args.sort !== null) {
+        if (typeof args.sort !== "string" || !(PRINT_SORTS as readonly string[]).includes(args.sort)) {
+            return errorResult(`parametr 'sort' musi byc jednym z: ${PRINT_SORTS.join(", ")}.`, "invalid_args");
+        }
+        sort = args.sort as PrintSort;
+    }
+    const dates: { date_from?: string; date_to?: string } = {};
+    for (const k of ["date_from", "date_to"] as const) {
+        const v = args[k];
+        if (v === undefined || v === null) continue;
+        if (typeof v !== "string" || !isValidIsoDate(v.trim())) {
+            return errorResult(`parametr '${k}' ma format YYYY-MM-DD, dostano "${String(v)}".`, "invalid_args");
+        }
+        dates[k] = v.trim();
+    }
 
     const all = await fetchPrintsList(term);
-    const needle = args.title.trim().toLocaleLowerCase("pl-PL");
-    const matches = all.filter((p) => p.title?.toLocaleLowerCase("pl-PL").includes(needle));
-    const top = matches.slice(0, limit);
+    const r = searchPrints(all, {
+        title,
+        dateFrom: dates.date_from,
+        dateTo: dates.date_to,
+        sort,
+        offset,
+        limit,
+    });
+    const sortLabel: Record<PrintSort, string> = {
+        newest: "od najnowszego (data dokumentu)",
+        oldest: "od najstarszego (data dokumentu)",
+        number_desc: "numer druku malejąco",
+        number_asc: "numer druku rosnąco",
+    };
+    const filters = [
+        dates.date_from && `od ${dates.date_from}`,
+        dates.date_to && `do ${dates.date_to}`,
+    ]
+        .filter(Boolean)
+        .join(", ");
 
     return {
-        content: [{ type: "text" as const, text: formatPrintsSearchResults(top, args.title, all.length) }],
+        content: [
+            {
+                type: "text" as const,
+                text: formatPrintsSearchResults(r.items, title, r.totalSearched, {
+                    totalMatches: r.totalMatches,
+                    offset: r.offset,
+                    nextOffset: r.nextOffset,
+                    sortLabel: sortLabel[sort],
+                    filters: filters ? `data dokumentu ${filters}` : undefined,
+                }),
+            },
+        ],
         structuredContent: {
-            citations: top.map(buildPrintCitation),
-            total_matches: matches.length,
-            total_searched: all.length,
+            citations: r.items.map(buildPrintCitation),
+            total_matches: r.totalMatches,
+            total_searched: r.totalSearched,
+            term,
+            sort,
+            pagination: {
+                offset: r.offset,
+                limit,
+                returned: r.items.length,
+                has_more: r.nextOffset !== null,
+                next_offset: r.nextOffset,
+            },
         },
     };
 }
@@ -248,10 +335,35 @@ async function handleGetProcess(args: Record<string, unknown>) {
     if ("error" in termResult) return termResult.error;
     const { term } = termResult;
 
-    const process = await fetchProcess(term, nr);
+    // Druki dodatkowe / sprawozdania nie maja wlasnego procesu (404), ale API druku wskazuje
+    // proces, do ktorego naleza (`processPrint`, np. 3249-A -> 3135). Zamiast odsylac model
+    // do get_print, idziemy tam sami - jedno dodatkowe zapytanie tylko w tej galezi.
+    let process;
+    let resolvedFrom: string | null = null;
+    try {
+        process = await fetchProcess(term, nr);
+    } catch (e) {
+        if (!(e instanceof NotFoundError)) throw e;
+        let target: string | undefined;
+        try {
+            const print = await fetchPrint(term, nr);
+            target = print.processPrint?.find((x) => x && x !== nr);
+        } catch (e2) {
+            if (!(e2 instanceof NotFoundError)) throw e2;
+        }
+        if (!target) throw e;
+        process = await fetchProcess(term, target);
+        resolvedFrom = nr;
+    }
+    const note = resolvedFrom
+        ? `Druk ${resolvedFrom} nie ma wlasnego procesu - pokazano proces druku ${process.number}, do ktorego nalezy (pole processPrint).\n\n`
+        : "";
     return {
-        content: [{ type: "text" as const, text: formatProcess(process, term) }],
-        structuredContent: { citations: [buildProcessCitation(process, term)] },
+        content: [{ type: "text" as const, text: note + formatProcess(process, term) }],
+        structuredContent: {
+            citations: [buildProcessCitation(process, term)],
+            ...(resolvedFrom && { requested_print: resolvedFrom, resolved_via_process_print: process.number }),
+        },
     };
 }
 
@@ -260,7 +372,7 @@ async function handleGetProcess(args: Record<string, unknown>) {
 // ---------------------------------------------------------------------------
 
 const server = new Server(
-    { name: "mcp-sejm-proces", version: "1.0.0" },
+    { name: "mcp-sejm-proces", version: "1.1.0" },
     { capabilities: { tools: {} }, instructions: INSTRUCTIONS },
 );
 
@@ -291,9 +403,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     } catch (err: unknown) {
         if (err instanceof NotFoundError) {
             return errorResult(
-                `Nie znaleziono zasobu dla druku '${String(a.nr ?? "")}'. Dla get_process to moze ` +
-                    `oznaczac, ze ten druk nie zainicjowal wlasnego procesu - sprawdz get_print, ` +
-                    `pole 'processPrint' moze wskazywac inny numer.`,
+                name === "get_process"
+                    ? `Nie znaleziono procesu dla druku '${String(a.nr ?? "")}' (kadencja ${String(a.term ?? CURRENT_TERM)}). ` +
+                          `Sprawdzono tez pole processPrint druku - nie wskazuje innego procesu albo druku nie ma. ` +
+                          `To NORMALNE dla czesci drukow (informacje, raporty) - nie awaria serwera.`
+                    : `Nie znaleziono druku '${String(a.nr ?? "")}' (kadencja ${String(a.term ?? CURRENT_TERM)}). ` +
+                          `Sprawdz numer (z sufiksem, np. '23-A') i kadencje.`,
                 "not_found",
             );
         }

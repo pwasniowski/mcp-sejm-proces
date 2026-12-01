@@ -11,13 +11,19 @@ błędów, ten sam `drift` test.
 
 ## Tools
 
-- **`search_prints(title, term?, limit?)`** — szuka druków po fragmencie tytułu. API Sejmu
-  nie filtruje po swojej stronie — ten tool ściąga pełną listę druków danej kadencji
-  (~1.7 MB, kilka tysięcy pozycji) i filtruje lokalnie. Wynik cache'owany 10 minut.
-- **`get_print(nr, term?)`** — metadane druku: tytuł, daty, załączniki PDF, numer procesu.
+- **`search_prints(title?, term?, sort?, date_from?, date_to?, limit?, offset?)`** — szuka
+  druków danej kadencji, **domyślnie od najnowszego** (data dokumentu malejąco). `title` to
+  słowa z tytułu: wszystkie muszą wystąpić, kolejność dowolna, wielkość liter i polskie znaki
+  bez znaczenia (`"podatku towarow"` znajdzie „o podatku od towarów”). Bez `title` zwraca po
+  prostu najnowsze druki (np. z `date_from`). `sort`: `newest` | `oldest` | `number_desc` |
+  `number_asc`; stronicowanie przez `offset` (`structuredContent.pagination.next_offset`).
+  API Sejmu dla listy druków ignoruje `limit`/`offset`/`title` (sprawdzone 2026-12-01) — tool
+  ściąga pełną listę kadencji (~2 MB) i filtruje/sortuje lokalnie; wynik cache'owany 10 minut.
+- **`get_print(nr, term?)`** — metadane druku: tytuł, daty, pełne URL-e załączników (PDF/DOCX), numer procesu.
 - **`get_process(nr, term?)`** — **serce serwera**: pełna historia procesu legislacyjnego —
   etapy (czytania, prace komisji, głosowania), czy przyjęty, link do RCL, i **ELI wynikowego
-  aktu** jeśli proces zakończył się publikacją.
+  aktu** jeśli proces zakończył się publikacją. Dla druku dodatkowego / sprawozdania bez
+  własnego procesu (np. `3249-A`) automatycznie pokazuje proces wskazany w `processPrint` druku.
 
 Domyślna kadencja: **10** (aktualna od 13.11.2023) — sprawdź, czy to się nie zmieniło, jeśli
 uruchamiasz ten serwer po kolejnych wyborach.
@@ -50,10 +56,38 @@ npm start                 # stdio transport
 
 npm run drift              # offline - spójność INSTRUCTIONS/TOOLS/ErrorCode
 npm run test:offline       # offline - walidacja, formatowanie, fixtures z żywych odpowiedzi
+npm run test:search        # offline - wyszukiwanie/sortowanie/stronicowanie, ponowienie 503, zapora
 npm run smoke               # LIVE - api.sejm.gov.pl (brak udokumentowanego dziennego limitu)
 ```
 
-## Konfiguracja Claude Desktop
+## Instalacja
+
+### Uruchomienie prosto z GitHuba (bez paczki npm)
+
+```bash
+npx -y github:pwasniowski/mcp-sejm-proces
+```
+
+`npx` klonuje repozytorium, instaluje zależności i buduje `dist/` (skrypt `prepare`) przy
+pierwszym uruchomieniu, potem startuje serwer stdio. Wymaga Node.js 18+ i `git`.
+
+### Konfiguracja Claude Desktop
+
+Dopisz do `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/`,
+Windows: `%APPDATA%\Claude\`) i zrestartuj Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "sejm-proces": {
+      "command": "npx",
+      "args": ["-y", "github:pwasniowski/mcp-sejm-proces"]
+    }
+  }
+}
+```
+
+Z lokalnego klonu (po `npm install && npm run build`):
 
 ```json
 {
@@ -68,4 +102,4 @@ npm run smoke               # LIVE - api.sejm.gov.pl (brak udokumentowanego dzie
 
 ## License
 
-MIT.
+MIT — patrz [LICENSE](./LICENSE). Repozytorium: [github.com/pwasniowski/mcp-sejm-proces](https://github.com/pwasniowski/mcp-sejm-proces).

@@ -94,6 +94,15 @@ async function runSmoke() {
     assertTrue(/Znaleziono/i.test(searchText), "znaleziono jakies wyniki");
     assertTrue((search.structuredContent?.citations?.length ?? 0) > 0, "citations niepuste");
 
+    console.log('\nTEST 2b: search_prints bez title - najnowsze druki najpierw (1.1.0)');
+    const newest = await send("tools/call", { name: "search_prints", arguments: { limit: 5 } });
+    const nc = newest.structuredContent?.citations ?? [];
+    console.log("  " + nc.map((c) => `${c.print_number} ${c.document_date}`).join(" | "));
+    assertTrue(!newest.isError && nc.length === 5, "5 wynikow bez title");
+    assertTrue(nc.every((c, i) => i === 0 || (nc[i - 1].document_date ?? "") >= (c.document_date ?? "")), "daty malejaco");
+    assertTrue(Number.parseInt(nc[0]?.print_number ?? "0", 10) > 3000, "pierwszy druk to swiezy numer (>3000), nie '1'");
+    assertTrue(newest.structuredContent?.pagination?.next_offset === 5, "next_offset = 5");
+
     console.log('\nTEST 3: get_print(term=10, nr="1") - realne metadane');
     const print = await send("tools/call", { name: "get_print", arguments: { nr: "1", term: 10 } });
     const printText = print.content?.[0]?.text ?? "";
@@ -109,12 +118,19 @@ async function runSmoke() {
     assertTrue(/PRZYJĘTY/.test(process383Text), "status PRZYJĘTY");
     assertTrue(/DU\/2020\/1175/.test(process383Text), "ELI DU/2020/1175 obecne");
 
-    console.log('\nTEST 5: get_process(term=10, nr="400") - druk bez procesu (not_found, NIE blad)');
+    console.log('\nTEST 5: get_process(term=10, nr="400") - sprawozdanie bez wlasnego procesu -> proces z processPrint (382)');
     const process400 = await send("tools/call", { name: "get_process", arguments: { nr: "400", term: 10 } });
     const process400Text = process400.content?.[0]?.text ?? "";
-    console.log("  " + process400Text);
-    assertTrue(process400.isError === true, "isError=true");
-    assertTrue(process400Text.startsWith("[not_found]"), "kod bledu not_found");
+    console.log("  " + process400Text.split("\n").slice(0, 3).join("\n  "));
+    assertTrue(!process400.isError, "brak isError");
+    assertTrue(process400.structuredContent?.resolved_via_process_print === "382", "przejscie do procesu 382");
+
+    console.log('\nTEST 5b: get_process(term=10, nr="1153-A") - druk bez zadnego procesu (not_found, NIE blad serwera)');
+    const noProc = await send("tools/call", { name: "get_process", arguments: { nr: "1153-A", term: 10 } });
+    const noProcText = noProc.content?.[0]?.text ?? "";
+    console.log("  " + noProcText);
+    assertTrue(noProc.isError === true, "isError=true");
+    assertTrue(noProcText.startsWith("[not_found]"), "kod bledu not_found");
 
     console.log("\nTEST 6: get_print z lokalnie niepoprawnym numerem druku (bez liter/cyfr) - blad LOKALNY");
     const badNr = await send("tools/call", { name: "get_print", arguments: { nr: "!!!", term: 10 } });
