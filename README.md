@@ -1,5 +1,27 @@
 # mcp-sejm-proces
 
+## Instalacja (zalecana, Windows / macOS / Linux)
+
+Jednorazowo w terminalu (wymaga Node.js 20+):
+
+```bash
+npm install -g https://github.com/pwasniowski/mcp-sejm-proces/archive/refs/heads/main.tar.gz
+```
+
+Potem w `claude_desktop_config.json` (sciezke do folderu sprawdzisz komenda `npm root -g`):
+
+```json
+"sejm-proces": { "command": "node", "args": ["<npm root -g>/@legal-link/mcp-sejm-proces/dist/index.js"] }
+```
+
+Windows, domyslnie: `C:\\Users\\<uzytkownik>\\AppData\\Roaming\\npm\\node_modules\\@legal-link\\mcp-sejm-proces\\dist\\index.js`.
+Aktualizacja: ta sama komenda `npm install -g ...`, potem restart Claude.
+
+Gotowy `dist/` jest w repozytorium, wiec instalacja niczego nie kompiluje (kilka sekund).
+Uruchamianie przez `npx -y github:...` (opisane nizej) tez dziala, ale przy pierwszym starcie
+bywa wolniejsze niz limit startu Claude Desktop.
+
+
 MCP server dla polskiego **procesu legislacyjnego** (druki sejmowe + historia procesu) przez
 oficjalne, bezpłatne API Sejmu RP (`api.sejm.gov.pl`). Zero kluczy API.
 
