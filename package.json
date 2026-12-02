@@ -1,6 +1,6 @@
 {
   "name": "@legal-link/mcp-sejm-proces",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "MCP server - polski proces legislacyjny (druki sejmowe + etapy procesu) przez oficjalne Sejm API",
   "repository": {
     "type": "git",
